@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Absensi Training — Supabase & Google Sheets</title>
+  <title>Master Absensi Training — Supabase & Google Sheets</title>
   <style>
     :root {
       --bg: #f4f6f9;
@@ -114,21 +114,13 @@
     </div>
   </div>
 
-  <!-- Konfigurasi runtime (bisa di-inject saat build/deploy di Vercel atau diisi langsung) -->
   <script>
-    window.APP_CONFIG = {
-      SUPABASE_URL: "https://YOUR_PROJECT_ID.supabase.co",
-      SUPABASE_ANON_KEY: "YOUR_SUPABASE_ANON_KEY",
-      GSHEET_BRIDGE_URL: "https://script.google.com/macros/s/YOUR_SCRIPT_ID/exec",
-      GSHEET_BRIDGE_SECRET: "GANTI_DENGAN_TOKEN_RAHASIA_ANDA"
+    const CONFIG = {
+      SUPABASE_BASE_URL: "https://hwkzcjjtlwvtvhlnbmys.supabase.co",
+      SUPABASE_API_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh3a3pjamp0bHd2dHZobG5ibXlzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY4ODYwNTQsImV4cCI6MjExMjQ2MjA1NH0.OG_pmcaGnxFivG22Sz_i9KNYYcLNO8Dli_T4qzdVfSA",
+      GSHEET_BRIDGE_URL: "https://script.google.com/macros/s/AKfycby49f-cS_WxXBZCMOhpuP2Q-00bgUKJbaG4SsKGe4L3ivRjolR0XhCaIafLk31UlSQ/exec",
+      GSHEET_BRIDGE_SECRET: "paragon_qit_2026_secret"
     };
-  </script>
-
-  <script type="module">
-    import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-
-    const cfg = window.APP_CONFIG;
-    const supabase = createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
 
     let employeesCache = [];
     let trainingsCache = [];
@@ -143,79 +135,110 @@
       document.getElementById("codeInput").focus();
     }
 
-    async function init() {
-      const [{ data: trn, error: trnErr }, { data: emp, error: empErr }] = await Promise.all([
-        supabase.from("trainings").select("*").eq("status", "AKTIF").order("id"),
-        supabase.from("employees").select("*")
-      ]);
+    async function sbFetch(path, options = {}) {
+      const url = `${CONFIG.SUPABASE_BASE_URL}/rest/v1${path}`;
+      const res = await fetch(url, {
+        ...options,
+        headers: {
+          "apikey": CONFIG.SUPABASE_API_KEY,
+          "Authorization": `Bearer ${CONFIG.SUPABASE_API_KEY}`,
+          "Content-Type": "application/json",
+          ...(options.headers || {})
+        }
+      });
 
-      if (trnErr || empErr) {
-        showAlert("Gagal memuat master data Supabase. Periksa URL & Anon Key.", "err");
-        return;
+      const text = await res.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = text;
       }
 
-      trainingsCache = trn || [];
-      employeesCache = emp || [];
+      if (!res.ok) {
+        const errMsg = typeof data === "object" && data?.message ? data.message : `HTTP ${res.status}`;
+        throw new Error(errMsg);
+      }
 
-      const select = document.getElementById("trainingSelect");
-      select.innerHTML = trainingsCache
-        .map(t => `<option value="${t.id}">${t.id} — ${t.name}</option>`)
-        .join("");
+      return data;
+    }
 
-      await loadLogs();
-      focusCode();
+    async function init() {
+      try {
+        const [trn, emp] = await Promise.all([
+          sbFetch("/trainings?status=eq.AKTIF&order=id.asc"),
+          sbFetch("/employees?select=*")
+        ]);
+
+        trainingsCache = Array.isArray(trn) ? trn : [];
+        employeesCache = Array.isArray(emp) ? emp : [];
+
+        const select = document.getElementById("trainingSelect");
+        if (trainingsCache.length === 0) {
+          select.innerHTML = `<option value="">-- Tidak ada training berstatus AKTIF --</option>`;
+          showAlert("Koneksi Supabase berhasil, tapi belum ada data training berstatus AKTIF.", "warn");
+        } else {
+          select.innerHTML = trainingsCache
+            .map(t => `<option value="${t.id}">${t.id} — ${t.name}</option>`)
+            .join("");
+          document.getElementById("alertBox").style.display = "none";
+        }
+
+        await loadLogs();
+        focusCode();
+      } catch (err) {
+        showAlert("Gagal terhubung ke Supabase: " + err.message, "err");
+      }
     }
 
     async function loadLogs() {
       const trainingId = document.getElementById("trainingSelect").value;
-      if (!trainingId) return;
-
-      const { data: logs, error } = await supabase
-        .from("attendance_logs")
-        .select(`
-          id, training_id, nip, mode, invite_status, batch, gsheet_synced, created_at,
-          employees ( name, dept )
-        `)
-        .eq("training_id", trainingId)
-        .order("id", { ascending: true });
-
       const tbody = document.getElementById("logsBody");
-      if (error) {
-        tbody.innerHTML = `<tr><td colspan="7">Gagal memuat log.</td></tr>`;
+
+      if (!trainingId) {
+        tbody.innerHTML = `<tr><td colspan="7" style="color:#64748b; text-align:center;">Pilih training aktif terlebih dahulu.</td></tr>`;
         return;
       }
 
-      if (!logs || logs.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="color:#64748b; text-align:center;">Belum ada data pada training ini.</td></tr>`;
-        return;
-      }
+      try {
+        const logs = await sbFetch(
+          `/attendance_logs?training_id=eq.${encodeURIComponent(trainingId)}&select=*,employees(name,dept)&order=id.asc`
+        );
 
-      tbody.innerHTML = logs.map((row, i) => `
-        <tr>
-          <td>${i + 1}</td>
-          <td>${new Date(row.created_at).toLocaleString("id-ID", { hour12: false })}</td>
-          <td>${row.nip}</td>
-          <td><strong>${row.employees?.name || "-"}</strong></td>
-          <td><span class="badge b-info">${row.mode}</span></td>
-          <td><span class="badge ${row.invite_status === "TERUNDANG" ? "b-ok" : "b-warn"}">${row.invite_status}</span></td>
-          <td>${row.gsheet_synced ? "Terkirim" : "Pending"}</td>
-        </tr>
-      `).join("");
+        if (!Array.isArray(logs) || logs.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="7" style="color:#64748b; text-align:center;">Belum ada data pada training ini.</td></tr>`;
+          return;
+        }
+
+        tbody.innerHTML = logs.map((row, i) => `
+          <tr>
+            <td>${i + 1}</td>
+            <td>${new Date(row.created_at).toLocaleString("id-ID", { hour12: false })}</td>
+            <td>${row.nip}</td>
+            <td><strong>${row.employees?.name || "-"}</strong></td>
+            <td><span class="badge b-info">${row.mode}</span></td>
+            <td><span class="badge ${row.invite_status === "TERUNDANG" ? "b-ok" : "b-warn"}">${row.invite_status}</span></td>
+            <td>${row.gsheet_synced ? "Terkirim" : "Pending"}</td>
+          </tr>
+        `).join("");
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="7">Gagal memuat log: ${err.message}</td></tr>`;
+      }
     }
 
     async function sendToGoogleSheet(payload) {
-      const res = await fetch(cfg.GSHEET_BRIDGE_URL, {
+      const res = await fetch(CONFIG.GSHEET_BRIDGE_URL, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({
-          secret: cfg.GSHEET_BRIDGE_SECRET,
+          secret: CONFIG.GSHEET_BRIDGE_SECRET,
           ...payload
         })
       });
       return await res.json();
     }
 
-    window.handleSubmit = async function () {
+    async function handleSubmit() {
       const btn = document.getElementById("submitBtn");
       const inputEl = document.getElementById("codeInput");
       const trainingId = document.getElementById("trainingSelect").value;
@@ -234,44 +257,37 @@
       );
 
       if (!emp) {
-        showAlert(`Data karyawan (${rawInput}) tidak ditemukan di Supabase.`, "err");
+        showAlert(`Data karyawan (${rawInput}) tidak ditemukan di tabel employees Supabase.`, "err");
         inputEl.select();
         return;
       }
 
       btn.disabled = true;
       try {
-        // Cek duplikat untuk kombinasi training_id + nip
-        const { data: existing } = await supabase
-          .from("attendance_logs")
-          .select("id")
-          .eq("training_id", trainingId)
-          .eq("nip", emp.nip)
-          .maybeSingle();
+        const existing = await sbFetch(
+          `/attendance_logs?training_id=eq.${encodeURIComponent(trainingId)}&nip=eq.${encodeURIComponent(emp.nip)}&select=id`
+        );
 
-        if (existing) {
+        if (Array.isArray(existing) && existing.length > 0) {
           showAlert(`${emp.name} (${emp.nip}) sudah absen pada training ${trainingId}.`, "warn");
           inputEl.value = "";
           focusCode();
           return;
         }
 
-        // Cek status undangan khusus training ini
-        const { data: inv } = await supabase
-          .from("invitations")
-          .select("batch")
-          .eq("training_id", trainingId)
-          .eq("nip", emp.nip)
-          .maybeSingle();
+        const invList = await sbFetch(
+          `/invitations?training_id=eq.${encodeURIComponent(trainingId)}&nip=eq.${encodeURIComponent(emp.nip)}&select=batch`
+        );
 
+        const inv = Array.isArray(invList) && invList.length > 0 ? invList[0] : null;
         const inviteStatus = inv ? "TERUNDANG" : "TIDAK TERUNDANG";
         const trainingObj = trainingsCache.find(t => t.id === trainingId);
         const nowIso = new Date().toISOString();
 
-        // 1. Insert ke Supabase
-        const { data: inserted, error: insErr } = await supabase
-          .from("attendance_logs")
-          .insert({
+        const insertedRows = await sbFetch("/attendance_logs", {
+          method: "POST",
+          headers: { "Prefer": "return=representation" },
+          body: JSON.stringify({
             training_id: trainingId,
             nip: emp.nip,
             mode,
@@ -280,15 +296,10 @@
             gsheet_synced: false,
             created_at: nowIso
           })
-          .select("id")
-          .single();
+        });
 
-        if (insErr) {
-          showAlert("Gagal menyimpan ke Supabase: " + insErr.message, "err");
-          return;
-        }
+        const insertedId = Array.isArray(insertedRows) && insertedRows[0] ? insertedRows[0].id : null;
 
-        // 2. Teruskan ke Google Sheets (ABSENSI atau ABSEN MANUAL)
         const gsRes = await sendToGoogleSheet({
           mode,
           cardId: emp.card_id,
@@ -303,10 +314,12 @@
         });
 
         if (gsRes && gsRes.ok) {
-          await supabase
-            .from("attendance_logs")
-            .update({ gsheet_synced: true })
-            .eq("id", inserted.id);
+          if (insertedId) {
+            await sbFetch(`/attendance_logs?id=eq.${insertedId}`, {
+              method: "PATCH",
+              body: JSON.stringify({ gsheet_synced: true })
+            });
+          }
 
           showAlert(
             `Sukses! ${emp.name} masuk ke ${trainingId} dan tercatat di sheet "${gsRes.sheet}" baris ${gsRes.row}.`,
@@ -322,10 +335,12 @@
         inputEl.value = "";
         await loadLogs();
         focusCode();
+      } catch (err) {
+        showAlert("Terjadi error: " + err.message, "err");
       } finally {
         btn.disabled = false;
       }
-    };
+    }
 
     init();
   </script>
