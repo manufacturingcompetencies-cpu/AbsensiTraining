@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Absensi Training — Supabase & Google Sheets</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --primary: #1d4ed8;
+      --primary-hover: #1e40af;
+      --success: #15803d;
+      --success-bg: #dcfce7;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --danger: #b91c1c;
+      --danger-bg: #fee2e2;
+      --text: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
+    .container { max-width: 1120px; margin: 0 auto; display: grid; gap: 16px; }
+    header, .card {
+      background: var(--card); padding: 18px 20px; border-radius: 12px; border: 1px solid var(--border);
+    }
+    header h1 { margin: 0; font-size: 1.2rem; }
+    header p { margin: 4px 0 0; color: var(--muted); font-size: 0.88rem; }
+    .grid { display: grid; grid-template-columns: 1fr 1.35fr; gap: 16px; }
+    @media (max-width: 880px) { .grid { grid-template-columns: 1fr; } }
+    h2 { margin: 0 0 12px; font-size: 1.02rem; }
+    label { display: block; font-size: 0.84rem; font-weight: 600; margin-bottom: 5px; color: #334155; }
+    select, input {
+      width: 100%; padding: 10px 12px; border: 1px solid var(--border);
+      border-radius: 8px; font-size: 0.94rem; margin-bottom: 12px;
+    }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; }
+    .row > * { flex: 1; min-width: 150px; }
+    button {
+      width: 100%; background: var(--primary); color: #fff; border: none;
+      padding: 11px 14px; border-radius: 8px; font-weight: 600; cursor: pointer;
+    }
+    button:hover { background: var(--primary-hover); }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    .alert {
+      margin-top: 10px; padding: 11px 13px; border-radius: 8px; font-size: 0.88rem; display: none;
+    }
+    .alert.ok { display: block; background: var(--success-bg); color: var(--success); }
+    .alert.warn { display: block; background: var(--warn-bg); color: var(--warn); }
+    .alert.err { display: block; background: var(--danger-bg); color: var(--danger); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { background: #f8fafc; color: #334155; }
+    .table-wrap { overflow-x: auto; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 0.74rem; font-weight: 700; display: inline-block; }
+    .b-ok { background: var(--success-bg); color: var(--success); }
+    .b-warn { background: var(--warn-bg); color: var(--warn); }
+    .b-info { background: #dbeafe; color: var(--primary); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Master Absensi Training</h1>
+      <p>Menyimpan ke Supabase & otomatis mengirim baris ke <strong>ABSENSI</strong> / <strong>ABSEN MANUAL</strong> di Google Sheets.</p>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Input Kehadiran</h2>
+
+        <label for="trainingSelect">Training Aktif</label>
+        <select id="trainingSelect" onchange="loadLogs()"></select>
+
+        <div class="row">
+          <div>
+            <label for="modeSelect">Jalur Input (Tujuan Sheet)</label>
+            <select id="modeSelect" onchange="focusCode()">
+              <option value="SCAN">SCAN → Sheet ABSENSI</option>
+              <option value="MANUAL">MANUAL → Sheet ABSEN MANUAL</option>
+            </select>
+          </div>
+          <div>
+            <label for="codeInput">ID Kartu / NIP</label>
+            <input id="codeInput" type="text" placeholder="Scan kartu atau ketik NIP" onkeydown="if(event.key==='Enter') handleSubmit()" />
+          </div>
+        </div>
+
+        <button id="submitBtn" onclick="handleSubmit()">Simpan & Kirim ke GSheet</button>
+        <div id="alertBox" class="alert"></div>
+      </div>
+
+      <div class="card">
+        <h2>Log Kehadiran Training Terpilih</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Waktu</th>
+                <th>NIP</th>
+                <th>Nama</th>
+                <th>Jalur</th>
+                <th>Status</th>
+                <th>GSheet</th>
+              </tr>
+            </thead>
+            <tbody id="logsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Konfigurasi runtime (bisa di-inject saat build/deploy di Vercel atau diisi langsung) -->
+  <script>
+    window.APP_CONFIG = {
+      SUPABASE_URL: "https://YOUR_PROJECT_ID.supabase.co",
+      SUPABASE_ANON_KEY: "YOUR_SUPABASE_ANON_KEY",
+      GSHEET_BRIDGE_URL: "https://script.google.com/macros/s/YOUR_SCRIPT_ID/exec",
+      GSHEET_BRIDGE_SECRET: "GANTI_DENGAN_TOKEN_RAHASIA_ANDA"
+    };
+  </script>
+
+  <script type="module">
+    import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+    const cfg = window.APP_CONFIG;
+    const supabase = createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+
+    let employeesCache = [];
+    let trainingsCache = [];
+
+    function showAlert(msg, type = "ok") {
+      const el = document.getElementById("alertBox");
+      el.className = `alert ${type}`;
+      el.textContent = msg;
+    }
+
+    function focusCode() {
+      document.getElementById("codeInput").focus();
+    }
+
+    async function init() {
+      const [{ data: trn, error: trnErr }, { data: emp, error: empErr }] = await Promise.all([
+        supabase.from("trainings").select("*").eq("status", "AKTIF").order("id"),
+        supabase.from("employees").select("*")
+      ]);
+
+      if (trnErr || empErr) {
+        showAlert("Gagal memuat master data Supabase. Periksa URL & Anon Key.", "err");
+        return;
+      }
+
+      trainingsCache = trn || [];
+      employeesCache = emp || [];
+
+      const select = document.getElementById("trainingSelect");
+      select.innerHTML = trainingsCache
+        .map(t => `<option value="${t.id}">${t.id} — ${t.name}</option>`)
+        .join("");
+
+      await loadLogs();
+      focusCode();
+    }
+
+    async function loadLogs() {
+      const trainingId = document.getElementById("trainingSelect").value;
+      if (!trainingId) return;
+
+      const { data: logs, error } = await supabase
+        .from("attendance_logs")
+        .select(`
+          id, training_id, nip, mode, invite_status, batch, gsheet_synced, created_at,
+          employees ( name, dept )
+        `)
+        .eq("training_id", trainingId)
+        .order("id", { ascending: true });
+
+      const tbody = document.getElementById("logsBody");
+      if (error) {
+        tbody.innerHTML = `<tr><td colspan="7">Gagal memuat log.</td></tr>`;
+        return;
+      }
+
+      if (!logs || logs.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" style="color:#64748b; text-align:center;">Belum ada data pada training ini.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = logs.map((row, i) => `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${new Date(row.created_at).toLocaleString("id-ID", { hour12: false })}</td>
+          <td>${row.nip}</td>
+          <td><strong>${row.employees?.name || "-"}</strong></td>
+          <td><span class="badge b-info">${row.mode}</span></td>
+          <td><span class="badge ${row.invite_status === "TERUNDANG" ? "b-ok" : "b-warn"}">${row.invite_status}</span></td>
+          <td>${row.gsheet_synced ? "Terkirim" : "Pending"}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function sendToGoogleSheet(payload) {
+      const res = await fetch(cfg.GSHEET_BRIDGE_URL, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          secret: cfg.GSHEET_BRIDGE_SECRET,
+          ...payload
+        })
+      });
+      return await res.json();
+    }
+
+    window.handleSubmit = async function () {
+      const btn = document.getElementById("submitBtn");
+      const inputEl = document.getElementById("codeInput");
+      const trainingId = document.getElementById("trainingSelect").value;
+      const mode = document.getElementById("modeSelect").value;
+      const rawInput = inputEl.value.trim();
+
+      if (!trainingId || !rawInput) {
+        showAlert("Pilih training dan masukkan ID Kartu / NIP.", "err");
+        return;
+      }
+
+      const emp = employeesCache.find(e =>
+        mode === "SCAN"
+          ? String(e.card_id || "").toLowerCase() === rawInput.toLowerCase()
+          : String(e.nip || "").toLowerCase() === rawInput.toLowerCase()
+      );
+
+      if (!emp) {
+        showAlert(`Data karyawan (${rawInput}) tidak ditemukan di Supabase.`, "err");
+        inputEl.select();
+        return;
+      }
+
+      btn.disabled = true;
+      try {
+        // Cek duplikat untuk kombinasi training_id + nip
+        const { data: existing } = await supabase
+          .from("attendance_logs")
+          .select("id")
+          .eq("training_id", trainingId)
+          .eq("nip", emp.nip)
+          .maybeSingle();
+
+        if (existing) {
+          showAlert(`${emp.name} (${emp.nip}) sudah absen pada training ${trainingId}.`, "warn");
+          inputEl.value = "";
+          focusCode();
+          return;
+        }
+
+        // Cek status undangan khusus training ini
+        const { data: inv } = await supabase
+          .from("invitations")
+          .select("batch")
+          .eq("training_id", trainingId)
+          .eq("nip", emp.nip)
+          .maybeSingle();
+
+        const inviteStatus = inv ? "TERUNDANG" : "TIDAK TERUNDANG";
+        const trainingObj = trainingsCache.find(t => t.id === trainingId);
+        const nowIso = new Date().toISOString();
+
+        // 1. Insert ke Supabase
+        const { data: inserted, error: insErr } = await supabase
+          .from("attendance_logs")
+          .insert({
+            training_id: trainingId,
+            nip: emp.nip,
+            mode,
+            invite_status: inviteStatus,
+            batch: inv?.batch || null,
+            gsheet_synced: false,
+            created_at: nowIso
+          })
+          .select("id")
+          .single();
+
+        if (insErr) {
+          showAlert("Gagal menyimpan ke Supabase: " + insErr.message, "err");
+          return;
+        }
+
+        // 2. Teruskan ke Google Sheets (ABSENSI atau ABSEN MANUAL)
+        const gsRes = await sendToGoogleSheet({
+          mode,
+          cardId: emp.card_id,
+          nip: emp.nip,
+          name: emp.name,
+          dept: emp.dept,
+          jabatan: emp.jabatan,
+          golongan: emp.golongan,
+          trainingId,
+          trainingName: trainingObj?.name || trainingId,
+          timestamp: nowIso
+        });
+
+        if (gsRes && gsRes.ok) {
+          await supabase
+            .from("attendance_logs")
+            .update({ gsheet_synced: true })
+            .eq("id", inserted.id);
+
+          showAlert(
+            `Sukses! ${emp.name} masuk ke ${trainingId} dan tercatat di sheet "${gsRes.sheet}" baris ${gsRes.row}.`,
+            "ok"
+          );
+        } else {
+          showAlert(
+            `Tersimpan di Supabase, tapi gagal kirim ke GSheet: ${gsRes?.error || "Periksa bridge URL"}`,
+            "warn"
+          );
+        }
+
+        inputEl.value = "";
+        await loadLogs();
+        focusCode();
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    init();
+  </script>
+</body>
+</html>
